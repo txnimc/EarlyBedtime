@@ -1,129 +1,47 @@
 package toni.earlybedtime;
 
-import net.fabricmc.fabric.api.entity.event.v1.EntitySleepEvents;
-import net.minecraft.world.InteractionResult;
 import net.minecraft.world.level.Level;
-import net.minecraft.world.level.block.Blocks;
-import net.minecraft.world.level.dimension.DimensionType;
 import toni.earlybedtime.foundation.config.AllConfigs;
-import org.apache.logging.log4j.LogManager;
-import org.apache.logging.log4j.Logger;
+import toni.earlybedtime.platform.Platform;
+import toni.earlybedtime.playtest.PlaytestBoot;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
+/**
+ * Common entry point. Every loader's entry class (platform/<loader>) calls {@link #init} first, on the client and on
+ * a dedicated server. Keep loader-specific code out of here: ask {@link Platform#get()} for what differs.
+ */
+public final class EarlyBedtime {
+    public static final String MOD_ID = "earlybedtime";
+    public static final String NAME = "Early Bedtime";
+    public static final Logger LOG = LoggerFactory.getLogger(NAME);
 
-#if FABRIC
-    import net.fabricmc.api.ClientModInitializer;
-    import net.fabricmc.api.ModInitializer;
-    #if mc >= 215
-    import fuzs.forgeconfigapiport.fabric.api.v5.ConfigRegistry;
-    import fuzs.forgeconfigapiport.fabric.api.v5.client.ConfigScreenFactoryRegistry;
-    import net.neoforged.neoforge.client.gui.ConfigurationScreen;
-    #elif after_21_1
-    import fuzs.forgeconfigapiport.fabric.api.neoforge.v4.NeoForgeConfigRegistry;
-    import fuzs.forgeconfigapiport.fabric.api.neoforge.v4.client.ConfigScreenFactoryRegistry;
-    import net.neoforged.neoforge.client.gui.ConfigurationScreen;
-    #endif
-
-    #if current_20_1
-    import fuzs.forgeconfigapiport.api.config.v2.ForgeConfigRegistry;
-    #endif
-#endif
-
-#if FORGE
-import net.minecraftforge.fml.common.Mod;
-import net.minecraftforge.fml.common.Mod.EventBusSubscriber;
-import net.minecraftforge.fml.ModLoadingContext;
-import net.minecraftforge.fml.event.lifecycle.FMLClientSetupEvent;
-import net.minecraftforge.fml.event.lifecycle.FMLCommonSetupEvent;
-import net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext;
-#endif
-
-
-#if NEO
-import net.neoforged.fml.common.Mod;
-import net.neoforged.fml.event.lifecycle.FMLClientSetupEvent;
-import net.neoforged.fml.event.lifecycle.FMLCommonSetupEvent;
-import net.neoforged.bus.api.IEventBus;
-import net.neoforged.fml.ModContainer;
-import net.neoforged.fml.common.EventBusSubscriber;
-import net.neoforged.neoforge.client.gui.IConfigScreenFactory;
-import net.neoforged.neoforge.client.gui.ConfigurationScreen;
-#endif
-
-
-#if FORGELIKE
-@Mod("earlybedtime")
-#endif
-public class EarlyBedtime #if FABRIC implements ModInitializer, ClientModInitializer #endif
-{
-    public static final String MODNAME = "Early Bedtime";
-    public static final String ID = "earlybedtime";
-    public static final Logger LOGGER = LogManager.getLogger(MODNAME);
-
-    public EarlyBedtime(#if NEO IEventBus modEventBus, ModContainer modContainer #endif) {
-        #if FORGE
-        var context = FMLJavaModLoadingContext.get();
-        var modEventBus = context.getModEventBus();
-        #endif
-
-        #if FORGELIKE
-        modEventBus.addListener(this::commonSetup);
-        modEventBus.addListener(this::clientSetup);
-
-        AllConfigs.register((type, spec) -> {
-            #if FORGE
-            ModLoadingContext.get().registerConfig(type, spec);
-            #elif NEO
-            modContainer.registerConfig(type, spec);
-            //modContainer.registerExtensionPoint(IConfigScreenFactory.class, ConfigurationScreen::new);
-            #endif
-        });
-        #endif
+    private EarlyBedtime() {
     }
 
-
-    #if FABRIC @Override #endif
-    public void onInitialize() {
-        #if FABRIC
-            AllConfigs.register((type, spec) -> {
-                #if mc >= 215
-                ConfigRegistry.INSTANCE.register(EarlyBedtime.ID, type, spec);
-                #elif mc >= 211
-                NeoForgeConfigRegistry.INSTANCE.register(EarlyBedtime.ID, type, spec);
-                #else
-                ForgeConfigRegistry.INSTANCE.register(EarlyBedtime.ID, type, spec);
-                #endif
-            });
-        #endif
-
-        EntitySleepEvents.ALLOW_SLEEP_TIME.register((player, sleepingPos, vanillaResult) -> {
-            var level = player.level();
-            if (level.isClientSide())
-                return InteractionResult.PASS;
-
-            if (level.dimension() != Level.OVERWORLD)
-                return InteractionResult.PASS;
-
-            var time = level.dayTime();
-            var allowedSleepTime = AllConfigs.common().sleepTime.get();
-            if (time > allowedSleepTime && time < 13000)
-                return InteractionResult.SUCCESS;
-
-            return InteractionResult.PASS;
-        });
+    public static void init(Platform platform) {
+        Platform.set(platform);
+        PlaytestBoot.init();
+        AllConfigs.register();
+        LOG.info("{} loaded on {}", NAME, platform.loader());
     }
 
-    #if FABRIC @Override #endif
-    public void onInitializeClient() {
-        #if AFTER_21_1
-            #if FABRIC
-            ConfigScreenFactoryRegistry.INSTANCE.register(EarlyBedtime.ID, ConfigurationScreen::new);
-            #endif
-        #endif
-    }
+    /** The time of day from which vanilla lets players sleep in clear weather. */
+    private static final long VANILLA_SLEEP_TIME = 12542;
 
-    // Forg event stubs to call the Fabric initialize methods, and set up cloth config screen
-    #if FORGELIKE
-    public void commonSetup(FMLCommonSetupEvent event) { onInitialize(); }
-    public void clientSetup(FMLClientSetupEvent event) { onInitializeClient(); }
-    #endif
+    /**
+     * True in the overworld between the configured time and the time vanilla allows sleeping anyway: the game is
+     * then told that it is dark enough to sleep. Server side only.
+     */
+    public static boolean allowsSleepNow(Level level) {
+        if (level.isClientSide() || level.dimension() != Level.OVERWORLD)
+            return false;
+
+        //? if >=26.1 {
+        long time = level.getOverworldClockTime() % 24000L;
+        //?} else {
+        /*long time = level.getDayTime() % 24000L;
+        *///?}
+        return time >= AllConfigs.common().sleepTime.get() && time <= VANILLA_SLEEP_TIME + 500;
+    }
 }

@@ -1,0 +1,21 @@
+# A bed can be used from the configured time (11500) on, not before; vanilla night still works.
+
+cmd gamemode creative @a
+cmd tp @a 0.5 -60 0.5 -90 0
+cmd setblock 2 -60 0 minecraft:red_bed[part=foot,facing=east]
+cmd setblock 3 -60 0 minecraft:red_bed[part=head,facing=east]
+cmd weather clear
+cmd time set 9000
+wait 20
+java mod_loaded
+java sleep no
+cmd time set 11600
+wait 20
+java sleep yes
+cmd time set 14000
+wait 20
+java sleep yes
+cmd time set 1000
+wait 20
+java sleep no
+logged director_ran /\[playtest\] finished/
