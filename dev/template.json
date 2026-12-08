@@ -26,16 +26,17 @@
   ],
   "files": {
     ".gitattributes": "cf63fbf8236bc8beb10b",
-    "build.fabric-remap.gradle.kts": "2f502b64eb74f2cf824b",
-    "build.fabric.gradle.kts": "46efceaab1e5e5d8d8e8",
-    "build.forge-legacy.gradle.kts": "5aff49e6a4c9715330ba",
-    "build.neoforge.gradle.kts": "9d54f103c049c0543f53",
+    "build.fabric-remap.gradle.kts": "5866806e398914ec950a",
+    "build.fabric.gradle.kts": "10d78c356232d57a1dc6",
+    "build.forge-legacy.gradle.kts": "c0dda61ed7c4a7df917c",
+    "build.neoforge.gradle.kts": "36d52dd9c4ea3f7b8dd0",
     "buildSrc/build.gradle.kts": "9af146ef1f5850be11a6",
     "buildSrc/settings.gradle.kts": "b8470bc512f9ada4677c",
     "buildSrc/src/main/kotlin/McVersions.kt": "b4ef2b12b20fdcaad021",
-    "buildSrc/src/main/kotlin/ModBuild.kt": "195d4aedb9fc51b1cc5b",
+    "buildSrc/src/main/kotlin/ModBuild.kt": "77427d3a290ad701c1d2",
     "buildSrc/src/main/kotlin/Renames.kt": "1b3dff1a6102d9ecb216",
-    "dev/playtest/README.md": "acfa61102772af099cf9",
+    "buildSrc/src/main/kotlin/SrgNames.kt": "59d51135b8181bb4754e",
+    "dev/playtest/README.md": "5034a54dcacb3cff0b0a",
     "dev/playtest/playtest.py": "c257cf185d9ed2ed0f77",
     "dev/stubs/README.md": "d30bb882d885412b6893",
     "gradle/gradle-daemon-jvm.properties": "1295d2fe57e7785b1a0b",
@@ -43,7 +44,7 @@
     "gradle/wrapper/gradle-wrapper.properties": "89c4ae09f7c0973022d5",
     "gradlew": "fb68debc1b1acf8ec55d",
     "gradlew.bat": "fedad02c18e266ec0949",
-    "settings.gradle.kts": "65074f9670d5a36cc077",
-    "stonecutter.gradle.kts": "c773bd4056ed084e7468"
+    "settings.gradle.kts": "880e888ac5b9c964ae9c",
+    "stonecutter.gradle.kts": "a296ebac5e14f05cbf5f"
   }
 }

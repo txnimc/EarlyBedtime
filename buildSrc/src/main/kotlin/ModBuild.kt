@@ -59,6 +59,98 @@ class ModTarget(val project: Project, val mc: String, val loader: String) {
         project.extensions.extraProperties["target"] = this
     }
 
+    /**
+     * The package of this mod's mixins (`"package"` in src/main/resources/<mod id>.mixins.json), or null when the mod
+     * has no mixin config or turned the automatic registration off with `mixins.auto=false` in gradle.properties.
+     * The buildscripts hand it to Fletching Table, which fills the config's lists at build time from the classes
+     * annotated with @Mixin that exist on this target: `<package>.client..` goes to "client", the rest to "mixins".
+     * A class Stonecutter comments out on a target is not registered there, so one config serves every target. Keep
+     * a mixin out of the lists (one that a mixin plugin adds itself) with
+     * `@dev.kikugie.fletching_table.mixin.MixinIgnore`.
+     */
+    val mixinPackage: String? = project.rootProject.file("src/main/resources/$modId.mixins.json")
+        .takeIf { it.isFile && optional("mixins.auto") != "false" }
+        ?.let { Regex("\"package\"\\s*:\\s*\"([^\"]+)\"").find(it.readText())?.groupValues?.get(1) }
+
+    /**
+     * The packages whose mixins are client-only: `<mixin package>.client`, or every sub-package named in
+     * `mixins.client` (gradle.properties, comma separated, e.g. `client,net.minecraft.client`). A single class
+     * elsewhere is marked with `@dev.kikugie.fletching_table.mixin.MixinEnvironment(type = MixinEnvironment.Env.CLIENT)`.
+     */
+    val mixinClientPackages: Array<String> = list("mixins.client").ifEmpty { listOf("client") }
+        .map { "$mixinPackage.$it" }.toTypedArray()
+
+    private val accessWidenerSource: java.io.File? = listOf(project.file("src/main/resources/$modId.accesswidener"),
+        project.rootProject.file("src/main/resources/$modId.accesswidener")).firstOrNull { it.isFile }
+
+    /**
+     * This target's access widener, or null. The mod writes one file, `src/main/resources/<mod id>.accesswidener`, in
+     * Fabric's format with Mojang names (`accessWidener v2 named`); entries only some targets have go between
+     * `#? if <1.21 {` and `#?}` lines (version predicates and loader names, joined with `&&`). This is that file as
+     * this target needs it (build/generated/accesswidener): its own entries, and the namespace Fabric expects here
+     * (26.x has no mappings: `official`). Fabric uses it directly; on NeoForge and Forge it is converted to
+     * META-INF/accesstransformer.cfg. Null when the mod has no access widener or nothing in it is for this target.
+     */
+    val accessWidener: java.io.File? = accessWidenerSource?.let { source ->
+        val namespace = if (mc.startsWith("1.")) "named" else "official"
+        val out = ArrayList<String>()
+        var keep = true
+        var entries = 0
+        for (raw in source.readLines()) {
+            val line = raw.trim()
+            if (line.startsWith("#?")) {
+                val directive = line.removePrefix("#?").trim()
+                keep = when {
+                    directive.startsWith("if ") -> directive.removePrefix("if ").removeSuffix("{").trim().split("&&").all {
+                        val part = it.trim()
+                        if (part in setOf("fabric", "neoforge", "forge")) part == loader else matches(part)
+                    }
+                    directive.startsWith("}") -> true
+                    else -> error("${source.name}: expected '#? if <condition> {' or '#?}', found: $line")
+                }
+            } else if (line.startsWith("accessWidener") || line.startsWith("classTweaker")) {
+                out += line.replace(Regex(" (named|official|intermediary)$"), " $namespace")
+            } else if (keep) {
+                out += raw
+                if (line.isNotEmpty() && !line.startsWith("#")) entries++
+            }
+        }
+        val copy = project.layout.buildDirectory.file("generated/accesswidener/$modId.accesswidener").get().asFile
+        val text = out.joinToString("\n") + "\n"
+        if (entries > 0 && (!copy.isFile || copy.readText() != text)) { copy.parentFile.mkdirs(); copy.writeText(text) }
+        copy.takeIf { entries > 0 }
+    }
+
+    /**
+     * Forge 1.20.1 only: Mojang's official mappings and MCPConfig, for [SrgNames] (access transformers there name
+     * fields and methods by their SRG names).
+     */
+    fun srgMappingFiles(): org.gradle.api.file.FileCollection {
+        val p = project
+        val (mcpConfig, mojang) = when (mc) {
+            "1.20.1" -> "1.20.1-20230612.114412" to "6c48521eed01fe2e8ecdadbd5ae348415f3c47da"
+            else -> error("No SRG mappings known for Minecraft $mc: add them to ModTarget.srgMappingFiles")
+        }
+        p.repositories.exclusiveContent {
+            forRepository {
+                p.repositories.ivy {
+                    name = "MojangMappings"; setUrl("https://piston-data.mojang.com/v1/objects")
+                    patternLayout { artifact("[revision]/[artifact].[ext]") }
+                    metadataSources { artifact() }
+                }
+            }
+            filter { includeGroup("mojang.mappings") }
+        }
+        p.repositories.exclusiveContent {
+            forRepository { p.repositories.maven { name = "ForgeMcpConfig"; setUrl("https://maven.minecraftforge.net") } }
+            filter { includeModule("de.oceanlabs.mcp", "mcp_config") }
+        }
+        return p.configurations.detachedConfiguration(
+            p.dependencies.create("mojang.mappings:client:$mojang@txt"),
+            p.dependencies.create("de.oceanlabs.mcp:mcp_config:$mcpConfig@zip"),
+        ).apply { isTransitive = false }
+    }
+
     /** True where other mods' published jars don't have the names the dev environment uses (Fabric 1.x, Forge). */
     val remapsMods: Boolean = loader == "forge" || (loader == "fabric" && mc.startsWith("1."))
 
@@ -219,6 +311,15 @@ class ModTarget(val project: Project, val mc: String, val loader: String) {
             val props = metadata()
             inputs.properties(props)
             filesMatching(listOf("fabric.mod.json", "META-INF/mods.toml", "META-INF/neoforge.mods.toml", "pack.mcmeta")) { expand(props) }
+            // the access widener goes in as this target needs it (ModTarget.accessWidener), never as it is written
+            if (accessWidenerSource != null) exclude { it.name == "$modId.accesswidener" && it.file != accessWidener }
+            inputs.property("accessWidener", accessWidener?.readText() ?: "")
+            if (loader == "fabric" && accessWidener != null) {
+                from(accessWidener.parentFile)
+                filesMatching("fabric.mod.json") {
+                    filter { it.replace("\"mixins\":", "\"accessWidener\": \"$modId.accesswidener\", \"mixins\":") }
+                }
+            }
         }
         p.tasks.named("jar", Jar::class.java).configure { from(p.rootProject.file("LICENSE")) }
 
@@ -230,6 +331,12 @@ class ModTarget(val project: Project, val mc: String, val loader: String) {
         p.repositories.exclusiveContent {
             forRepository { p.repositories.maven { name = "CurseMaven"; setUrl("https://cursemaven.com") } }
             filter { includeGroup("curse.maven") }
+        }
+
+        // Fletching Table's annotation processor and annotations (the plugins are applied by the buildscripts)
+        p.repositories.exclusiveContent {
+            forRepository { p.repositories.maven { name = "KikuGieSnapshots"; setUrl("https://maven.kikugie.dev/snapshots") } }
+            filter { includeGroupByRegex("dev\\.kikugie\\.fletching-table.*") }
         }
 
         // dev/stubs: compile-time stand-ins for optional mods (stonecutter.gradle.kts compatStubs)
