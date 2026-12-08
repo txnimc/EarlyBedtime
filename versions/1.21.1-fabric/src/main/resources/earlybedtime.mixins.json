@@ -8,11 +8,8 @@
     "PlayerMixin",
     "ServerPlayerMixin"
   ],
-  "client": [
-    "client.MinecraftMixin"
-  ],
-  "server": [
-  ],
+  "client": [],
+  "server": [],
   "injectors": {
     "defaultRequire": 1
   }

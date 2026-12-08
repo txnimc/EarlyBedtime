@@ -12,15 +12,26 @@ dependencies {
 }
 
 loom {
+    // the playtest checks (src/playtest) are part of the mod in dev runs
+    t.playtestSources?.let { playtest ->
+        mods {
+            register(t.modId) {
+                sourceSet(sourceSets["main"])
+                sourceSet(playtest)
+            }
+        }
+    }
     runs {
         named("client") {
             client()
+            t.playtestSources?.let { source(it) }
             runDir = "run"
             programArgs(t.playtest.clientArgs)
             t.playtest.systemProperties.forEach { (k, v) -> property(k, v) }
         }
         named("server") {
             server()
+            t.playtestSources?.let { source(it) }
             runDir = "run"
             programArgs(t.playtest.serverArgs)
             t.playtest.systemProperties.forEach { (k, v) -> property(k, v) }

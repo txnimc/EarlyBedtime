@@ -15,6 +15,7 @@ import org.gradle.api.tasks.Input
 import org.gradle.api.tasks.OutputDirectory
 import org.gradle.api.tasks.PathSensitive
 import org.gradle.api.tasks.PathSensitivity
+import org.gradle.api.tasks.SourceSet
 import org.gradle.api.tasks.SourceSetContainer
 import org.gradle.api.tasks.Sync
 import org.gradle.api.tasks.TaskAction
@@ -32,6 +33,21 @@ class ModTarget(val project: Project, val mc: String, val loader: String) {
     val modId: String = prop("mod.id")
     val java: Int = McVersions.javaFor(mc)
     val playtest = PlaytestRun(project, modId, mc, loader)
+
+    /**
+     * Comparator, the playtest harness mod (`deps.comparator=<version>` in gradle.properties): present in dev runs
+     * only, from the local Maven repository (`./gradlew publishToMavenLocal` in the comparator project). Null when the
+     * property is not set (and in Comparator itself): then there are no playtests.
+     */
+    val comparator: String? = optional("deps.comparator")?.takeIf { modId != "comparator" }?.let { "ol1v3:comparator-$mc-$loader:$it" }
+
+    /**
+     * The `playtest` source set (src/playtest/java, src/playtest/resources): this mod's own playtest checks. It sees
+     * the mod's code and Comparator's API, is part of runClient / runServer, and is never in the release jar. Null
+     * without [comparator]. Set by [configureCommon].
+     */
+    var playtestSources: SourceSet? = null
+        private set
 
     fun prop(name: String): String = project.property(name) as String
     fun optional(name: String): String? = (project.findProperty(name) as String?)?.takeIf { it.isNotBlank() }
@@ -65,7 +81,7 @@ class ModTarget(val project: Project, val mc: String, val loader: String) {
      * Other mods for this target's dev runs (`deps.dev_mods` in versions/<target>/gradle.properties: maven coordinates,
      * comma separated, e.g. `maven.modrinth:sodium:mc26.3-0.9.3-fabric`). Empty with `-Pdev.mods=false`.
      */
-    val devMods: List<String> = list("deps.dev_mods")
+    val devMods: List<String> = list("deps.dev_mods") + listOfNotNull(comparator)
     /** The same for mods that only exist on the client (Sodium): in runClient, never in runServer. */
     val clientDevMods: List<String> = list("deps.dev_mods_client")
     val devModsOn: Boolean = project.providers.gradleProperty("dev.mods").orNull != "false"
@@ -227,7 +243,9 @@ class ModTarget(val project: Project, val mc: String, val loader: String) {
         p.dependencies.add("testRuntimeOnly", "org.junit.platform:junit-platform-launcher")
         p.tasks.withType(Test::class.java).configureEach { useJUnitPlatform() }
 
-        configureRenames()
+        configurePlaytestSources()
+        configureRenames("main")
+        if (playtestSources != null) configureRenames("playtest")
         configureCompileMods()
         configureDevMods()
         configurePublishing()
@@ -303,21 +321,48 @@ class ModTarget(val project: Project, val mc: String, val loader: String) {
         p.tasks.withType(PublishModTask::class.java).configureEach { dependsOn(p.tasks.named("build")) }
     }
 
-    /** Runs dev/renames.json over this target's sources before compiling, if any rule applies to [mc]. */
-    private fun configureRenames() {
+    /**
+     * Creates the `playtest` source set when [comparator] is set: it compiles against the mod (main) and Comparator's
+     * API, and its runtime classpath is the mod's plus its own classes, so a run started from it (the buildscripts do
+     * that for runClient / runServer) has the checks. Comparator itself arrives as a mod, through [devMods]; only its
+     * API package (no Minecraft classes) is compiled against, so its jar needs no remapping here.
+     */
+    private fun configurePlaytestSources() {
+        val coordinate = comparator ?: return
+        val p = project
+        p.repositories.exclusiveContent {
+            forRepository { p.repositories.mavenLocal() }
+            filter { includeGroup("ol1v3") }
+        }
+        val sourceSets = p.extensions.getByType(SourceSetContainer::class.java)
+        val main = sourceSets.getByName("main")
+        val playtest = sourceSets.create("playtest")
+        val configurations = p.configurations
+        configurations.getByName(playtest.compileClasspathConfigurationName).extendsFrom(configurations.getByName(main.compileClasspathConfigurationName))
+        configurations.getByName(playtest.runtimeClasspathConfigurationName).extendsFrom(configurations.getByName(main.runtimeClasspathConfigurationName))
+        p.dependencies.add(playtest.implementationConfigurationName, main.output)
+        p.dependencies.add(playtest.compileOnlyConfigurationName, p.dependencies.create(coordinate).also {
+            (it as org.gradle.api.artifacts.ModuleDependency).isTransitive = false
+        })
+        playtestSources = playtest
+    }
+
+    /** Runs dev/renames.json over one source set of this target before compiling, if any rule applies to [mc]. */
+    private fun configureRenames(sourceSet: String) {
         val p = project
         val rulesFile = p.rootProject.file("dev/renames.json")
         if (!rulesFile.isFile || Renames.parse(rulesFile.readText()).none { it.appliesTo(mc) }) return
-        val main = p.extensions.getByType(SourceSetContainer::class.java).getByName("main")
-        val renames = p.tasks.register("applyRenames", ApplyRenames::class.java) {
+        val main = p.extensions.getByType(SourceSetContainer::class.java).getByName(sourceSet)
+        val suffix = if (sourceSet == "main") "" else sourceSet.replaceFirstChar { it.uppercase() }
+        val renames = p.tasks.register("applyRenames$suffix", ApplyRenames::class.java) {
             // lazily: Stonecutter adds its generated source directory after the buildscript is evaluated
             sourceDirs.from(p.provider { main.java.srcDirs })
             dependsOn(p.tasks.matching { it.name == "stonecutterGenerate" })
             rules.set(rulesFile)
             mcVersion.set(mc)
-            outputDir.set(p.layout.buildDirectory.dir("generated/renamed/main/java"))
+            outputDir.set(p.layout.buildDirectory.dir("generated/renamed/$sourceSet/java"))
         }
-        p.tasks.named("compileJava", JavaCompile::class.java).configure {
+        p.tasks.named(main.compileJavaTaskName, JavaCompile::class.java).configure {
             dependsOn(renames)
             setSource(renames.flatMap { it.outputDir })
         }
@@ -342,11 +387,15 @@ fun latestChangelog(file: java.io.File): String {
  * system properties. Nothing is added unless a playtest property is set, so a plain `runClient` is unchanged.
  *
  * -Pplaytest.world=<name>    client: --quickPlaySingleplayer <name>; server: --universe saves --world <name>
- * -Pplaytest.out=<dir>       turns the in-game director on (results.json and screenshots go there)
+ * -Pplaytest.out=<dir>       turns Comparator's in-game director on (results.json and screenshots go there)
  * -Pplaytest.script=<file>   the playtest script the director runs (dev/playtest/client/<name>.txt)
  * -Pplaytest.pidfile=<file>  the game writes its process id there, so the runner can stop a hung game
  * -Pplaytest.audit=1         force-load every mixin target once in game, to surface mixins that cannot apply
- * -Pplaytest.show=1          client: keep the game window on screen (the director hides it otherwise)
+ * -Pplaytest.hide=1          client: take the game window off the screen (otherwise it is shown without focus)
+ * -Pplaytest.mouse=1         client: let the game capture the mouse cursor (otherwise it never does in a playtest)
+ *
+ * gradle.properties `playtest.checks=<class>,<class>` names the mod's check classes in src/playtest/java (default:
+ * `<mod.group>.playtest.Checks`).
  * -Pplaytest.username=<name> the offline player name (default PlaytestBot)
  */
 class PlaytestRun(private val project: Project, private val modId: String, private val mc: String, private val loader: String) {
@@ -358,14 +407,17 @@ class PlaytestRun(private val project: Project, private val modId: String, priva
 
     val systemProperties: Map<String, String> = buildMap {
         prop("out")?.let {
-            put("$modId.playtest", it)
-            put("$modId.playtest.mc", mc)
-            put("$modId.playtest.loader", loader)
+            put("comparator.playtest", it)
+            put("comparator.playtest.mc", mc)
+            put("comparator.playtest.loader", loader)
+            put("comparator.playtest.mod", modId)
+            put("comparator.playtest.checks", prop("checks") ?: "${project.property("mod.group")}.playtest.Checks")
         }
-        prop("script")?.let { put("$modId.playtest.script", it) }
-        prop("pidfile")?.let { put("$modId.playtest.pidfile", it) }
-        prop("audit")?.let { put("$modId.playtest.audit", it) }
-        prop("show")?.let { put("$modId.playtest.show", it) }
+        prop("script")?.let { put("comparator.playtest.script", it) }
+        prop("pidfile")?.let { put("comparator.playtest.pidfile", it) }
+        prop("audit")?.let { put("comparator.playtest.audit", it) }
+        prop("hide")?.let { put("comparator.playtest.hide", it) }
+        prop("mouse")?.let { put("comparator.playtest.mouse", it) }
     }
 
     val clientArgs: List<String> = buildList {
